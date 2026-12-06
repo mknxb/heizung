@@ -254,6 +254,12 @@ function schema(L){
  </g>
  ${pipe('M352 410 L352 478 L113 478 L113 468',0,pelOn)}
  <rect x="284" y="92" width="10" height="32" rx="2" fill="#3a3d41"/>${smoke}
+ <g class="comp" data-tt="Abgastemperatur ${de(L.abgas)}°C">
+  <line x1="294" y1="100" x2="304" y2="100" stroke="#555"/>
+  <rect x="304" y="85" width="96" height="30" rx="5" fill="#121213" stroke="${brennt?'#e66767':'#555'}"/>
+  <text x="312" y="105" fill="#a9a8a0" font-size="12">Abgas</text>
+  <text x="392" y="106" text-anchor="end" fill="${brennt?'#ff8a7a':'#d8d7d0'}" font-size="16" font-weight="700">${de(L.abgas)}°</text>
+ </g>
  <g class="comp" data-tt="Stückholzkessel ${de(L.kessel)}°C · Abgas ${de(L.abgas)}°C · ${fireOn?'brennt':(brennt?'':'bereit')}">
   <ellipse cx="260" cy="490" rx="100" ry="9" fill="#000" opacity=".4"/>
   <polygon points="300,130 322,138 322,488 300,488" fill="#a87300"/>
