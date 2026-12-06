@@ -323,23 +323,13 @@ function schema(L){
 }
 function hbars(rows,unit){const mx=Math.max(...rows.map(r=>r.v||0),1);return rows.map(r=>`<div style="display:flex;align-items:center;gap:12px;margin:9px 0"><div style="width:110px;font-size:13px;color:var(--t2);flex-shrink:0">${r.n}</div><div style="flex:1;background:var(--surface2);border-radius:6px;height:26px;overflow:hidden"><div style="height:100%;border-radius:6px;display:flex;align-items:center;justify-content:flex-end;padding-right:8px;font-size:12px;font-weight:600;color:#fff;min-width:46px;width:${Math.max((r.v||0)/mx*100,6)}%;background:var(${r.c})">${de(r.v)} ${unit}</div></div></div>`).join('');}
 
-function render(){
- if(!D)return;
- const L=D.live,C=D.counters,K=D.kpi||{};
- const BD=D.burns_detail||(D.last_burn?[D.last_burn]:[]);
- if(burnIdx==null||burnIdx>=BD.length)burnIdx=BD.length-1;
- const cb=BD[burnIdx]||null;
- const spanTxt=(D.span.start||'').slice(0,7)+' – '+(D.span.end||'').slice(0,7);
- document.getElementById('period').innerHTML=`<span class="dot"${isStale(L)?' style="background:var(--pellet)"':''}></span>Stand ${L.ts||D.generated} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;
- const HW=D.hinweise||[];
+function liveHTML(L){
  const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
  const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
  const strat=sens.map((n,i)=>{const t=tp[i];if(t==null)return'';const w=Math.max((t-mn)/(mx-mn)*100,4);
    return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
  const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
- let html='';
- html+=hinweiseHTML(HW);
- html+=`
+ return `
  <section><div class="sec-h">Anlage · live</div><div class="card" style="padding:10px">${schema(L)}</div></section>
  <section><div class="sec-h">Live-Zustand ${old?'<span class="badge" style="color:var(--pellet)">Daten veraltet · '+tsTxt(L)+'</span>':brennt?'<span class="badge" style="color:var(--kessel)">Kessel brennt</span>':'<span class="badge">Bereit</span>'}</div>
   <div class="grid g3">
@@ -353,6 +343,27 @@ function render(){
      ${tiles([{v:de(L.ww_puffer)+'°',l:'WW im Puffer',c:'--kessel'},{v:de(L.ww_aus)+'°',l:'WW Ausgang',c:'--kessel'},{v:de(L.hk_mischer_ist)+'°',l:'HK-Mischer Ist',c:'--mischer'},{v:de(L.fb_mischer_ist)+'°',l:'FB-Mischer Ist',c:'--mischer'},{v:de(L.wz_energie)+' kWh',l:'Wärme Holz (Zähler)',c:'--kessel'}])}
      <div class="src">Die Felder füllen sich, sobald der neue Logger in einer neuen Tagesdatei schreibt und der Publish-Lauf sie in die JSON übernimmt.</div></div>
   </div></section>
+`;}
+function setPeriod(){const L=D.live;document.getElementById('period').innerHTML=`<span class="dot"${isStale(L)?' style="background:var(--pellet)"':''}></span>Stand ${L.ts||D.generated} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;}
+function bindTT(root){root.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});}
+function render(){
+ if(!D)return;
+ const L=D.live,C=D.counters,K=D.kpi||{};
+ const BD=D.burns_detail||(D.last_burn?[D.last_burn]:[]);
+ if(burnIdx==null||burnIdx>=BD.length)burnIdx=BD.length-1;
+ const cb=BD[burnIdx]||null;
+ const spanTxt=(D.span.start||'').slice(0,7)+' – '+(D.span.end||'').slice(0,7);
+ setPeriod();
+ const HW=D.hinweise||[];
+ const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
+ const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
+ const strat=sens.map((n,i)=>{const t=tp[i];if(t==null)return'';const w=Math.max((t-mn)/(mx-mn)*100,4);
+   return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
+ const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
+ let html='';
+ html+=hinweiseHTML(HW);
+ html+=`
+ <div id="liveBox">${liveHTML(L)}</div>
 
  <section><div class="sec-h">Kennzahlen <span class="badge">gesamter Zeitraum ${spanTxt}</span></div><div class="grid kpis">
    ${[['Holzwärme',de(K.wood_kwh),'kWh','--kessel'],['Abbrände',de(K.burns),'','--blau'],['Ø pro Abbrand',de(K.avg_burn),'kWh','--kessel'],['Pelletvorrat',de(L.lager_vorrat),'kg','--pellet'],['Zündungen',de(C.zuendungen),'','--blau'],['Übertemperatur',de(C.uebertemp),'','--rot'],['STB',de(C.stb),'','--rot'],['Volllaststunden',de(C.volllaststd),'','--kessel']].map(k=>`<div class="card kpi"><div class="accent" style="background:var(${k[3]})"></div><div class="v">${k[1]}<small>${k[2]}</small></div><div class="l">${k[0]}</div></div>`).join('')}
@@ -447,7 +458,7 @@ function render(){
  </div></section>`;
  document.getElementById('app').innerHTML=html;
  bindHinweise();
- document.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
+ bindTT(document);
 
  if(cb){const leg1=multiLine(document.getElementById('lbTemp'),cb.series,[{key:'kessel',name:'Kessel',color:'--kessel'},{key:'ruecklauf',name:'Rücklauf',color:'--ruecklauf'},{key:'abgas',name:'Abgas',color:'--abgas'}],{fmt:v=>Math.round(v)+'°',unit:'°',xkey:'t'});document.getElementById('lbTempLeg').innerHTML=leg1||'';
    const hasM=cb.series.some(r=>r.mischer!=null);const lines2=[{key:'o2',name:'O₂ %',color:'--o2'}];if(hasM)lines2.push({key:'mischer',name:'Mischer %',color:'--mischer'});
@@ -492,6 +503,7 @@ let started=false;
 function getJSON(u){return fetch(u+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()});}
 function tsOf(j){return Date.parse(((j&&j.live&&j.live.ts)||'').replace(' ','T'))||0;}
 function srcBadge(){
+ if(fastOn())return '<span class="badge" style="color:var(--o2)" title="Kesselwerte direkt von der ETA">ETA direkt · alle '+(fastMs/1000)+' s</span>';
  if(SRC=='lan')return '<span class="badge" title="Daten direkt von der NAS im Heimnetz">LAN · live</span>';
  if(SRC=='gh-fallback')return '<span class="badge" style="color:var(--pellet)" title="Lokale Daten nicht erreichbar oder älter als 10 min">NAS-Daten fehlen · GitHub-Stand</span>';
  return '';}
@@ -500,9 +512,33 @@ async function load(){
  try{j=await getJSON(DATA_URL);src=LOCAL?'lan':'gh';}catch(e){}
  if(LOCAL&&(!j||Date.now()-tsOf(j)>LOCAL_MAX_AGE)){
   try{const g=await getJSON(GH_URL);if(!j||tsOf(g)>tsOf(j)){j=g;src='gh-fallback';}}catch(e){}}
- if(j){D=j;SRC=src;render();if(!started){started=true;addEventListener('resize',render);}}
+ if(j){D=j;SRC=src;if(fastOn())Object.assign(D.live,lastFast);render();if(!started){started=true;addEventListener('resize',render);}}
  else if(!D){document.getElementById('period').textContent='';document.getElementById('app').innerHTML='<div class="err">Konnte <b>'+DATA_URL+'</b> nicht laden. Sobald die NAS die JSON geschrieben bzw. gepusht hat, erscheinen hier die Daten.</div>';}
 }
 load();setInterval(load,REFRESH);
+// --- Schnell-Modus: im Home Portal die Kesselwerte direkt über dessen ETA-Proxy (/eta/var) holen.
+// Während der Kessel brennt alle FAST_MS, sonst alle SLOW_MS. Nur ein paar Werte, um die ETAtouch zu schonen.
+const ETA_VAR=LOCAL&&/\/data\/heizung\//.test(location.pathname)?'/eta/var':null;
+const FAST_MS=2000,SLOW_MS=30000;
+const FAST={kessel:'/48/10391/0/11109/0',abgas:'/48/10391/0/11110/0',ruecklauf:'/48/10391/0/11160/0',o2:'/48/10391/0/11108/2060',
+ geblaese:'/48/10391/0/11120/2111',leistung:'/48/10391/0/0/12077',pel_einschub:'/40/10401/0/0/12007',puffer_ladung:'/120/10601/0/0/12528',
+ 'p0':'/120/10601/0/11327/0','p1':'/120/10601/0/11328/0','p2':'/120/10601/0/11329/0','p3':'/120/10601/0/11330/0','p4':'/120/10601/0/11331/0'};
+let lastFast={},fastAt=0,fastMs=SLOW_MS;
+function fastOn(){return !!ETA_VAR&&Date.now()-fastAt<90000;}
+async function etaVal(u){const r=await fetch(ETA_VAR+u,{cache:'no-store'});if(!r.ok)throw r.status;
+ const x=new DOMParser().parseFromString(await r.text(),'text/xml').querySelector('value');if(!x)throw 0;
+ const sv=(x.getAttribute('strValue')||'').trim(),sf=parseFloat(x.getAttribute('scaleFactor')||'1')||1,n=parseFloat(x.textContent)/sf;
+ return (isNaN(n)||isNaN(parseFloat(sv.replace(',','.'))))?sv:Math.round(n*100)/100;}
+function nowTs(){const d=new Date(),z=v=>String(v).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;}
+async function fastTick(){
+ try{if(D&&!document.hidden){
+  const ks=Object.keys(FAST),r=await Promise.allSettled(ks.map(k=>etaVal(FAST[k])));const f={};
+  ks.forEach((k,i)=>{if(r[i].status==='fulfilled')f[k]=r[i].value;});
+  if(Object.keys(f).length){const P=(D.live.puffer||[]).slice();[0,1,2,3,4].forEach(i=>{if(typeof f['p'+i]==='number')P[i]=f['p'+i];delete f['p'+i];});
+   f.puffer=P;f.ts=nowTs();lastFast=f;fastAt=Date.now();Object.assign(D.live,f);
+   const box=document.getElementById('liveBox');if(box){box.innerHTML=liveHTML(D.live);bindTT(box);}setPeriod();}
+ }}catch(e){}
+ fastMs=(D&&(D.live.geblaese||0)>500)?FAST_MS:SLOW_MS;setTimeout(fastTick,fastMs);}
+if(ETA_VAR)setTimeout(fastTick,1500);
 document.getElementById('themeBtn').onclick=()=>{const t=document.documentElement.getAttribute('data-theme')=='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);event.target.textContent=t=='dark'?'☀︎ Hell':'☾ Dunkel';render();};
 </script></body></html>
