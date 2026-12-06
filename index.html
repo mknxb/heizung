@@ -49,6 +49,19 @@ td.hl{color:var(--kessel);font-weight:600}
 @keyframes pump{to{transform:rotate(360deg)}}
 .pumpon{transform-box:fill-box;transform-origin:center;animation:pump 2.2s linear infinite}
 .schema .comp:hover{filter:brightness(1.15);cursor:default}
+.chart svg{touch-action:pan-y;cursor:crosshair}
+.xh{pointer-events:none;opacity:0;transition:opacity .08s}.xh.on{opacity:1}
+.xh line{stroke:var(--t3);stroke-width:1;stroke-dasharray:3 3}
+.xh circle{stroke:var(--surface);stroke-width:2}
+.xh rect{fill:var(--t1);opacity:.07}
+.hw{border-left-width:3px;padding:10px 12px 10px 16px;display:flex;gap:11px;align-items:center}
+.hw .tx{font-size:13.5px;color:var(--t2);flex:1}
+.ack{background:transparent;border:1px solid var(--border);color:var(--t2);border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer;flex-shrink:0;white-space:nowrap}
+.ack:hover{border-color:var(--t3);color:var(--t1)}
+.archiv{margin-top:10px}.archiv summary{cursor:pointer;font-size:12.5px;color:var(--t3);list-style:none;padding:4px 0;user-select:none}
+.archiv summary::-webkit-details-marker{display:none}.archiv summary:before{content:'▸ ';}.archiv[open] summary:before{content:'▾ ';}
+.archiv table{margin-top:8px}.archiv td{vertical-align:top}.archiv td.tx{text-align:left;color:var(--t2)}
+.archiv .lk{background:none;border:0;color:var(--blau);font-size:12px;cursor:pointer;padding:0}
 .badge{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--surface2);color:var(--t2);margin-left:8px}
 </style></head>
 <body><div class="wrap">
@@ -63,6 +76,50 @@ const tt=document.getElementById('tt');
 const de=n=>(n==null||n===''?'–':(typeof n==='number'?(Math.abs(n)>=100?Math.round(n).toLocaleString('de-DE'):n.toLocaleString('de-DE',{maximumFractionDigits:1})):n));
 function showTT(e,h){tt.innerHTML=h;tt.style.opacity=1;let x=e.clientX+14,y=e.clientY+14;if(x+tt.offsetWidth>innerWidth)x=e.clientX-tt.offsetWidth-14;if(y+tt.offsetHeight>innerHeight)y=e.clientY-tt.offsetHeight-14;tt.style.left=x+'px';tt.style.top=y+'px';}
 function hideTT(){tt.style.opacity=0;}
+function showTTAt(cx,cy,h,touch){tt.innerHTML=h;tt.style.opacity=1;const w=tt.offsetWidth,ht=tt.offsetHeight;let x=cx+14,y=touch?cy-ht-28:cy+14;if(x+w>innerWidth-4)x=cx-w-14;if(x<4)x=4;if(y<4)y=touch?cy+28:4;if(y+ht>innerHeight-4)y=cy-ht-14;tt.style.left=x+'px';tt.style.top=y+'px';}
+// Fadenkreuz: senkrechte Linie + markierte Punkte aller Serien, Tooltip folgt. Maus und Touch (Pointer Events).
+let xhActive=null;
+function crosshair(svg,{W,n,idx,xAt,top,bot,pts,html,band}){
+ const NS='http://www.w3.org/2000/svg',g=document.createElementNS(NS,'g');g.setAttribute('class','xh');
+ let b=null;if(band){b=document.createElementNS(NS,'rect');b.setAttribute('y',top);b.setAttribute('height',bot-top);b.setAttribute('width',band);g.appendChild(b);}
+ const ln=document.createElementNS(NS,'line');ln.setAttribute('y1',top);ln.setAttribute('y2',bot);g.appendChild(ln);svg.appendChild(g);
+ let dots=[],last=-1;
+ const hide=()=>{g.classList.remove('on');last=-1;hideTT();if(xhActive===hide)xhActive=null;};
+ const move=e=>{if(!n)return;const rc=svg.getBoundingClientRect(),sx=rc.width/W;let i=idx((e.clientX-rc.left)/sx);i=Math.max(0,Math.min(n-1,i));
+  if(xhActive&&xhActive!==hide)xhActive();xhActive=hide;
+  if(i!==last){last=i;const x=xAt(i);ln.setAttribute('x1',x);ln.setAttribute('x2',x);if(b)b.setAttribute('x',x-band/2);
+   dots.forEach(d=>d.remove());dots=pts(i).filter(p=>p.y!=null).map(p=>{const c=document.createElementNS(NS,'circle');c.setAttribute('cx',x);c.setAttribute('cy',p.y);c.setAttribute('r',4.5);c.setAttribute('fill',`var(${p.color})`);g.appendChild(c);return c;});}
+  g.classList.add('on');showTTAt(rc.left+xAt(i)*sx,e.clientY,html(i),e.pointerType==='touch');};
+ svg.addEventListener('pointerdown',move);svg.addEventListener('pointermove',move);
+ svg.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')hide();});
+}
+document.addEventListener('pointerdown',e=>{if(xhActive&&!e.target.closest('.chart svg'))xhActive();},true);
+addEventListener('scroll',()=>{if(xhActive)xhActive();},{passive:true});
+
+// Hinweise quittieren: lokal im Browser (localStorage), Schlüssel aus Level + Text (Text enthält Zeit/Wert des Ereignisses).
+const ACK_KEY='heizung.hinweise.quittiert';
+function ackLoad(){try{return JSON.parse(localStorage.getItem(ACK_KEY))||[];}catch(_){return [];}}
+function ackSave(a){try{localStorage.setItem(ACK_KEY,JSON.stringify(a.slice(-200)));}catch(_){}}
+function hwId(h){return h.id||(h.level+'|'+String(h.text||'').trim());}
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+let archivOpen=false;
+function fmtTs(ms){const d=new Date(ms);return d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});}
+function hinweiseHTML(HW){
+ const acks=ackLoad(),ids=new Set(acks.map(a=>a.id));
+ const open=HW.filter(h=>!ids.has(hwId(h)));
+ if(!open.length&&!acks.length)return '';
+ const cards=open.map(h=>{const lv=LVL[h.level]||LVL.info;return `<div class="card hw" style="border-left-color:var(${lv[0]})"><span style="color:var(${lv[0]});font-weight:700;font-size:16px">${lv[1]}</span><span class="tx">${h.text}</span><button class="ack" data-ack="${esc(hwId(h))}" title="Hinweis quittieren und ins Archiv verschieben">✓ Quittieren</button></div>`;}).join('');
+ const rows=acks.slice().reverse().map(a=>{const lv=LVL[a.level]||LVL.info;return `<tr><td style="white-space:nowrap">${fmtTs(a.at)}</td><td class="tx"><span style="color:var(${lv[0]});font-weight:700;margin-right:6px">${lv[1]}</span>${a.text}</td><td style="white-space:nowrap"><button class="lk" data-unack="${esc(a.id)}">zurückholen</button></td></tr>`;}).join('');
+ const arch=acks.length?`<details class="archiv" id="hwArchiv"${archivOpen?' open':''}><summary>Archiv · ${acks.length} quittiert</summary><table><thead><tr><th>Quittiert</th><th style="text-align:left">Hinweis</th><th></th></tr></thead><tbody>${rows}</tbody></table><div class="src">Quittierungen werden in diesem Browser gespeichert. <button class="lk" id="ackClear">Archiv leeren</button></div></details>`:'';
+ return `<section><div class="sec-h">Hinweise</div>${open.length?`<div class="grid" style="gap:10px">${cards}</div>`:'<div class="src" style="margin-top:0">Keine offenen Hinweise.</div>'}${arch}</section>`;
+}
+function bindHinweise(){
+ const HW=(D&&D.hinweise)||[];
+ document.querySelectorAll('[data-ack]').forEach(b=>b.onclick=()=>{const id=b.dataset.ack,h=HW.find(x=>hwId(x)===id);if(!h)return;const a=ackLoad().filter(x=>x.id!==id);a.push({id,level:h.level,text:h.text,at:Date.now()});ackSave(a);render();});
+ document.querySelectorAll('[data-unack]').forEach(b=>b.onclick=()=>{ackSave(ackLoad().filter(x=>x.id!==b.dataset.unack));render();});
+ const c=document.getElementById('ackClear');if(c)c.onclick=()=>{ackSave(ackLoad().filter(a=>HW.some(h=>hwId(h)===a.id)));render();};
+ const d=document.getElementById('hwArchiv');if(d)d.ontoggle=()=>{archivOpen=d.open;};
+}
 let D=null,gran='tag',metric='aktiv_h',burnIdx=null;
 const LVL={alarm:['--rot','⚠'],warn:['--pellet','!'],info:['--blau','i']};
 
@@ -79,14 +136,12 @@ function multiLine(el,rows,lines,{fmt,unit,xkey}){
  const step=Math.max(1,Math.ceil(rows.length/7));
  for(let i=0;i<rows.length;i+=step)g+=`<text class="lbl" x="${X(i)}" y="${H-6}" text-anchor="middle">${rows[i][xkey]}</text>`;
  lines.forEach(L=>{let d='',pen=false;rows.forEach((r,i)=>{if(r[L.key]==null){pen=false;return;}d+=(pen?'L':'M')+X(i)+' '+Y(r[L.key])+' ';pen=true;});g+=`<path d="${d}" fill="none" stroke="var(${L.color})" stroke-width="2"/>`;});
- // Crosshair-Hitzonen
- g+=`<rect x="${m.l}" y="${m.t}" width="${W-m.l-m.r}" height="${H-m.t-m.b}" fill="transparent" id="hit"/>`;
- el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
- const svg=el.querySelector('svg');
- svg.addEventListener('mousemove',e=>{const rc=svg.getBoundingClientRect();const px=(e.clientX-rc.left)/rc.width*W;let i=Math.round((px-m.l)/((W-m.l-m.r)/(rows.length-1||1)));i=Math.max(0,Math.min(rows.length-1,i));const r=rows[i];
-   let h=`<b>${r[xkey]}</b>`;lines.forEach(L=>{if(r[L.key]!=null)h+=`<br><span class="sw" style="background:var(${L.color})"></span> ${L.name}: ${de(r[L.key])}${unit||''}`;});showTT(e,h);});
- svg.addEventListener('mouseleave',hideTT);
- el.insertAdjacentHTML('afterend','');
+ g+=`<rect x="${m.l}" y="${m.t}" width="${W-m.l-m.r}" height="${H-m.t-m.b}" fill="transparent"/>`;
+ el.classList.add('chart');el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+ crosshair(el.querySelector('svg'),{W,n:rows.length,top:m.t,bot:H-m.b,xAt:X,
+  idx:px=>Math.round((px-m.l)/((W-m.l-m.r)/(rows.length-1||1))),
+  pts:i=>lines.map(L=>({y:rows[i][L.key]==null?null:Y(rows[i][L.key]),color:L.color})),
+  html:i=>{const r=rows[i];let h=`<b>${r[xkey]}</b>`;lines.forEach(L=>{if(r[L.key]!=null)h+=`<br><span class="sw" style="background:var(${L.color})"></span> ${L.name}: <b>${de(r[L.key])}${unit||''}</b>`;});return h;}});
  return `<div class="legend">${lines.map(L=>`<span><span class="sw" style="background:var(${L.color})"></span>${L.name}</span>`).join('')}</div>`;
 }
 function barLine(el,pts,{yl,color,fmt,unit,bar}){
@@ -95,10 +150,16 @@ function barLine(el,pts,{yl,color,fmt,unit,bar}){
  const X=i=>m.l+(W-m.l-m.r)*(i/(pts.length-1||1)),Y=v=>m.t+(H-m.t-m.b)*(1-(v-lo)/(hi-lo||1));
  let g=axis(el,H,m,lo,hi,fmt).replaceAll('x2="W"',`x2="${W-m.r}"`);
  const step=Math.max(1,Math.ceil(pts.length/7));
- if(bar){const bw=(W-m.l-m.r)/pts.length;pts.forEach((p,i)=>{if(p.y){g+=`<rect x="${m.l+(W-m.l-m.r)*(i/pts.length)+bw*0.15}" y="${Y(p.y)}" width="${bw*0.7}" height="${Math.max((H-m.t-m.b)-(Y(p.y)-m.t),0)}" rx="2" fill="var(${color})"/>`;}g+=`<rect x="${m.l+(W-m.l-m.r)*(i/pts.length)}" y="${m.t}" width="${bw}" height="${H-m.t-m.b}" fill="transparent" data-i="${i}"/>`;if(i%step===0)g+=`<text class="lbl" x="${m.l+(W-m.l-m.r)*(i/pts.length)+bw/2}" y="${H-6}" text-anchor="middle">${p.x}</text>`;});}
- else{let d='';pts.forEach((p,i)=>d+=(i?'L':'M')+X(i)+' '+Y(p.y==null?lo:p.y)+' ');g+=`<path d="${d}" fill="none" stroke="var(${color})" stroke-width="2"/>`;pts.forEach((p,i)=>{g+=`<circle cx="${X(i)}" cy="${Y(p.y==null?lo:p.y)}" r="7" fill="transparent" data-i="${i}"/><circle cx="${X(i)}" cy="${Y(p.y==null?lo:p.y)}" r="2.3" fill="var(${color})"/>`;for(let j=0;j<pts.length;j+=step);});for(let i=0;i<pts.length;i+=step)g+=`<text class="lbl" x="${X(i)}" y="${H-6}" text-anchor="middle">${pts[i].x}</text>`;}
- el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
- el.querySelectorAll('[data-i]').forEach(c=>{const p=pts[+c.dataset.i];c.addEventListener('mousemove',e=>showTT(e,`<b>${p.full||p.x}</b><br>${yl}: ${de(p.y)} ${unit||''}`));c.addEventListener('mouseleave',hideTT);});
+ if(bar){const bw=(W-m.l-m.r)/pts.length;pts.forEach((p,i)=>{if(p.y){g+=`<rect x="${m.l+(W-m.l-m.r)*(i/pts.length)+bw*0.15}" y="${Y(p.y)}" width="${bw*0.7}" height="${Math.max((H-m.t-m.b)-(Y(p.y)-m.t),0)}" rx="2" fill="var(${color})"/>`;}if(i%step===0)g+=`<text class="lbl" x="${m.l+(W-m.l-m.r)*(i/pts.length)+bw/2}" y="${H-6}" text-anchor="middle">${p.x}</text>`;});}
+ else{let d='';pts.forEach((p,i)=>d+=(i?'L':'M')+X(i)+' '+Y(p.y==null?lo:p.y)+' ');g+=`<path d="${d}" fill="none" stroke="var(${color})" stroke-width="2"/>`;pts.forEach((p,i)=>{g+=`<circle cx="${X(i)}" cy="${Y(p.y==null?lo:p.y)}" r="2.3" fill="var(${color})"/>`;for(let j=0;j<pts.length;j+=step);});for(let i=0;i<pts.length;i+=step)g+=`<text class="lbl" x="${X(i)}" y="${H-6}" text-anchor="middle">${pts[i].x}</text>`;}
+ g+=`<rect x="${m.l}" y="${m.t}" width="${W-m.l-m.r}" height="${H-m.t-m.b}" fill="transparent"/>`;
+ el.classList.add('chart');el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+ const bw=(W-m.l-m.r)/(pts.length||1);
+ crosshair(el.querySelector('svg'),{W,n:pts.length,top:m.t,bot:H-m.b,band:bar?bw:0,
+  xAt:bar?(i=>m.l+bw*(i+0.5)):X,
+  idx:bar?(px=>Math.floor((px-m.l)/bw)):(px=>Math.round((px-m.l)/((W-m.l-m.r)/(pts.length-1||1)))),
+  pts:i=>[{y:pts[i].y==null?null:Y(pts[i].y),color}],
+  html:i=>{const p=pts[i];return `<b>${p.full||p.x}</b><br><span class="sw" style="background:var(${color})"></span> ${yl}: <b>${de(p.y)} ${unit||''}</b>`;}});
 }
 
 function scatterChart(el,groups,{line,fmtx,fmty,ux,uy}){
@@ -265,7 +326,7 @@ function render(){
    return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
  const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
  let html='';
- if(HW.length){html+=`<section><div class="sec-h">Hinweise</div><div class="grid" style="gap:10px">${HW.map(h=>{const lv=LVL[h.level]||LVL.info;return `<div class="card" style="border-left:3px solid var(${lv[0]});padding:12px 16px;display:flex;gap:11px;align-items:center"><span style="color:var(${lv[0]});font-weight:700;font-size:16px">${lv[1]}</span><span style="font-size:13.5px;color:var(--t2)">${h.text}</span></div>`;}).join('')}</div></section>`;}
+ html+=hinweiseHTML(HW);
  html+=`
  <section><div class="sec-h">Anlage · live</div><div class="card" style="padding:10px">${schema(L)}</div></section>
  <section><div class="sec-h">Live-Zustand ${old?'<span class="badge" style="color:var(--pellet)">Daten veraltet · '+tsTxt(L)+'</span>':brennt?'<span class="badge" style="color:var(--kessel)">Kessel brennt</span>':'<span class="badge">Bereit</span>'}</div>
@@ -373,6 +434,7 @@ function render(){
    <div class="ct" id="tsTitle"></div><div class="cs" id="tsSub"></div><div id="tsChart"></div>
  </div></section>`;
  document.getElementById('app').innerHTML=html;
+ bindHinweise();
  document.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
 
  if(cb){const leg1=multiLine(document.getElementById('lbTemp'),cb.series,[{key:'kessel',name:'Kessel',color:'--kessel'},{key:'ruecklauf',name:'Rücklauf',color:'--ruecklauf'},{key:'abgas',name:'Abgas',color:'--abgas'}],{fmt:v=>Math.round(v)+'°',unit:'°',xkey:'t'});document.getElementById('lbTempLeg').innerHTML=leg1||'';
