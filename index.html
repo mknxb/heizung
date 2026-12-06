@@ -72,6 +72,12 @@ td.hl{color:var(--kessel);font-weight:600}
 </div><div class="tt" id="tt"></div>
 <script>
 const DATA_URL="./data/eta_dashboard.json";
+// Im Heimnetz (NAS Web Station) liegt dieselbe Seite neben einer minütlich geschriebenen JSON.
+// Ist die lokale JSON nicht erreichbar oder veraltet, wird die GitHub-Pages-Version genommen.
+const GH_URL="https://mknxb.github.io/heizung/data/eta_dashboard.json";
+const LOCAL=!/\.github\.io$/i.test(location.hostname);
+const REFRESH=LOCAL?20000:60000,LOCAL_MAX_AGE=10*60000;
+let SRC='';
 const tt=document.getElementById('tt');
 const de=n=>(n==null||n===''?'–':(typeof n==='number'?(Math.abs(n)>=100?Math.round(n).toLocaleString('de-DE'):n.toLocaleString('de-DE',{maximumFractionDigits:1})):n));
 function showTT(e,h){tt.innerHTML=h;tt.style.opacity=1;let x=e.clientX+14,y=e.clientY+14;if(x+tt.offsetWidth>innerWidth)x=e.clientX-tt.offsetWidth-14;if(y+tt.offsetHeight>innerHeight)y=e.clientY-tt.offsetHeight-14;tt.style.left=x+'px';tt.style.top=y+'px';}
@@ -318,7 +324,7 @@ function render(){
  if(burnIdx==null||burnIdx>=BD.length)burnIdx=BD.length-1;
  const cb=BD[burnIdx]||null;
  const spanTxt=(D.span.start||'').slice(0,7)+' – '+(D.span.end||'').slice(0,7);
- document.getElementById('period').innerHTML=`<span class="dot"${isStale(L)?' style="background:var(--pellet)"':''}></span>Stand ${L.ts||D.generated} · Daten ${D.span.start} – ${D.span.end}`;
+ document.getElementById('period').innerHTML=`<span class="dot"${isStale(L)?' style="background:var(--pellet)"':''}></span>Stand ${L.ts||D.generated} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;
  const HW=D.hinweise||[];
  const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
  const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
@@ -474,10 +480,23 @@ function render(){
  document.querySelectorAll('#granSeg button').forEach(b=>b.onclick=()=>{gran=b.dataset.g;document.querySelectorAll('#granSeg button').forEach(x=>x.classList.toggle('on',x.dataset.g==gran));draw();});
  document.querySelectorAll('#metSeg button').forEach(b=>b.onclick=()=>{metric=b.dataset.m;document.querySelectorAll('#metSeg button').forEach(x=>x.classList.toggle('on',x.dataset.m==metric));draw();});
  draw();
- document.getElementById('foot').innerHTML='Quelle: ETA SH über lokale REST-API, gesammelt auf der NAS, veröffentlicht via GitHub Pages. JSON erzeugt '+D.generated+'. „Brennerstunden"/Abbrand-Erkennung über Abgasgebläse &gt; 500 U/min. Puffer-Energie aus den Fühlertemperaturen (±15 %). Seite aktualisiert sich alle 60 s.';
+ document.getElementById('foot').innerHTML='Quelle: ETA SH über lokale REST-API, gesammelt auf der NAS, veröffentlicht via GitHub Pages. JSON erzeugt '+D.generated+'. „Brennerstunden"/Abbrand-Erkennung über Abgasgebläse &gt; 500 U/min. Puffer-Energie aus den Fühlertemperaturen (±15 %). Seite aktualisiert sich alle '+REFRESH/1000+' s'+(SRC=='lan'?' (Heimnetz, Daten direkt von der NAS)':'')+'.';
 }
 let started=false;
-function load(){fetch(DATA_URL+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{D=j;render();if(!started){started=true;addEventListener('resize',render);}}).catch(()=>{if(!D){document.getElementById('period').textContent='';document.getElementById('app').innerHTML='<div class="err">Konnte <b>'+DATA_URL+'</b> nicht laden. Sobald die NAS die JSON gepusht hat, erscheinen hier die Daten.</div>';}});}
-load();setInterval(load,60000);
+function getJSON(u){return fetch(u+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()});}
+function tsOf(j){return Date.parse(((j&&j.live&&j.live.ts)||'').replace(' ','T'))||0;}
+function srcBadge(){
+ if(SRC=='lan')return '<span class="badge" title="Daten direkt von der NAS im Heimnetz">LAN · live</span>';
+ if(SRC=='gh-fallback')return '<span class="badge" style="color:var(--pellet)" title="Lokale Daten nicht erreichbar oder älter als 10 min">NAS-Daten fehlen · GitHub-Stand</span>';
+ return '';}
+async function load(){
+ let j=null,src='';
+ try{j=await getJSON(DATA_URL);src=LOCAL?'lan':'gh';}catch(e){}
+ if(LOCAL&&(!j||Date.now()-tsOf(j)>LOCAL_MAX_AGE)){
+  try{const g=await getJSON(GH_URL);if(!j||tsOf(g)>tsOf(j)){j=g;src='gh-fallback';}}catch(e){}}
+ if(j){D=j;SRC=src;render();if(!started){started=true;addEventListener('resize',render);}}
+ else if(!D){document.getElementById('period').textContent='';document.getElementById('app').innerHTML='<div class="err">Konnte <b>'+DATA_URL+'</b> nicht laden. Sobald die NAS die JSON geschrieben bzw. gepusht hat, erscheinen hier die Daten.</div>';}
+}
+load();setInterval(load,REFRESH);
 document.getElementById('themeBtn').onclick=()=>{const t=document.documentElement.getAttribute('data-theme')=='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);event.target.textContent=t=='dark'?'☀︎ Hell':'☾ Dunkel';render();};
 </script></body></html>
