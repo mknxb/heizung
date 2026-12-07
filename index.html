@@ -71,7 +71,8 @@ td.hl{color:var(--kessel);font-weight:600}
 <div class="foot" id="foot"></div>
 </div><div class="tt" id="tt"></div>
 <script>
-const DATA_URL="./data/eta_dashboard.json";
+const IN_PORTAL=/\/heizung\/index\.html$/.test(location.pathname)||/[?&]portal\b/.test(location.search);
+const DATA_URL=IN_PORTAL?"https://mknxb.github.io/heizung/data/eta_dashboard.json":"./data/eta_dashboard.json";
 // Im Heimnetz (NAS Web Station) liegt dieselbe Seite neben einer minütlich geschriebenen JSON.
 // Ist die lokale JSON nicht erreichbar oder veraltet, wird die GitHub-Pages-Version genommen.
 const GH_URL="https://mknxb.github.io/heizung/data/eta_dashboard.json";
@@ -102,26 +103,56 @@ function crosshair(svg,{W,n,idx,xAt,top,bot,pts,html,band}){
 document.addEventListener('pointerdown',e=>{if(xhActive&&!e.target.closest('.chart svg'))xhActive();},true);
 addEventListener('scroll',()=>{if(xhActive)xhActive();},{passive:true});
 
-// Hinweise quittieren: lokal im Browser (localStorage), Schlüssel aus Level + Text (Text enthält Zeit/Wert des Ereignisses).
-const ACK_KEY='heizung.hinweise.quittiert';
-function ackLoad(){try{return JSON.parse(localStorage.getItem(ACK_KEY))||[];}catch(_){return [];}}
-function ackSave(a){try{localStorage.setItem(ACK_KEY,JSON.stringify(a.slice(-200)));}catch(_){}}
-function hwId(h){return h.id||(h.level+'|'+String(h.text||'').trim());}
+// Hinweise quittieren.
+// Schlüssel = Stufe + Text ohne wechselnde Zahlen (Uhrzeiten HH:MM bleiben drin, die markieren das Ereignis).
+// So bleibt "Abgastemperatur steigt (+38°)" quittiert, auch wenn daraus +41° wird; ein Abbrand zu anderer Uhrzeit ist neu.
+// Verschwindet ein quittierter Hinweis länger als 6 h aus den Daten, gilt sein Wiederauftauchen als neues Ereignis.
+// Gespeichert wird auf der NAS (Portal-Sammler, /nilm/api/hinweise), damit es auf allen Geräten gilt; ohne NAS im Browser.
+const ACK_KEY='heizung.hinweise.quittiert',ACK_API='/nilm/api/hinweise',GONE_MS=6*3600e3;
+let ACKS=null,ACK_SRV=false;
+function ackLocal(){try{return JSON.parse(localStorage.getItem(ACK_KEY))||[];}catch(_){return [];}}
+function ackLoad(){return ACKS||(ACKS=ackLocal().map(a=>a.v===2?a:Object.assign({},a,{v:2,id:hwId({level:a.level,text:a.text})})));}
+function ackSave(a){ACKS=a.slice(-200);try{localStorage.setItem(ACK_KEY,JSON.stringify(ACKS));}catch(_){}
+ if(ACK_SRV)fetch(ACK_API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acks:ACKS})}).catch(()=>{});}
+async function ackSync(){
+ if(!LOCAL||location.protocol!=='http:')return;
+ try{const r=await fetch(ACK_API+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();if(!Array.isArray(j.acks))throw 0;
+  const first=!ACK_SRV;ACK_SRV=true;
+  // beim ersten Kontakt lokale Quittierungen mitnehmen
+  const m=new Map();j.acks.forEach(a=>m.set(a.id,a));if(first)ackLoad().forEach(a=>{if(!m.has(a.id))m.set(a.id,a);});
+  const merged=[...m.values()].sort((x,y)=>(x.at||0)-(y.at||0));
+  const changed=first&&merged.length!==j.acks.length;
+  ACKS=merged;try{localStorage.setItem(ACK_KEY,JSON.stringify(ACKS));}catch(_){}
+  if(changed)ackSave(ACKS);
+ }catch(_){}
+}
+function hwId(h){return h.id||(h.level+'|'+String(h.text||'').trim().replace(/(\d{1,2}:\d\d)|[+-]?\d+(?:[.,]\d+)?/g,(m,t)=>t||'#'));}
+// aktive Quittierungen: Hinweis noch da oder erst kurz weg
+function ackActive(HW){
+ const now=Date.now(),cur=new Set(HW.map(hwId));let ch=false;
+ const a=ackLoad().map(x=>{if(x.off)return x;
+   if(cur.has(x.id)){if(x.gone){ch=true;return Object.assign({},x,{gone:0});}return x;}
+   if(!x.gone){ch=true;return Object.assign({},x,{gone:now});}
+   if(now-x.gone>GONE_MS){ch=true;return Object.assign({},x,{off:1});}
+   return x;});
+ if(ch&&D&&D.live&&!isStale(D.live))ackSave(a);
+ return a;
+}
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 let archivOpen=false;
 function fmtTs(ms){const d=new Date(ms);return d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});}
 function hinweiseHTML(HW){
- const acks=ackLoad(),ids=new Set(acks.map(a=>a.id));
+ const acks=ackActive(HW),ids=new Set(acks.filter(a=>!a.off).map(a=>a.id));
  const open=HW.filter(h=>!ids.has(hwId(h)));
  if(!open.length&&!acks.length)return '';
  const cards=open.map(h=>{const lv=LVL[h.level]||LVL.info;return `<div class="card hw" style="border-left-color:var(${lv[0]})"><span style="color:var(${lv[0]});font-weight:700;font-size:16px">${lv[1]}</span><span class="tx">${h.text}</span><button class="ack" data-ack="${esc(hwId(h))}" title="Hinweis quittieren und ins Archiv verschieben">✓ Quittieren</button></div>`;}).join('');
  const rows=acks.slice().reverse().map(a=>{const lv=LVL[a.level]||LVL.info;return `<tr><td style="white-space:nowrap">${fmtTs(a.at)}</td><td class="tx"><span style="color:var(${lv[0]});font-weight:700;margin-right:6px">${lv[1]}</span>${a.text}</td><td style="white-space:nowrap"><button class="lk" data-unack="${esc(a.id)}">zurückholen</button></td></tr>`;}).join('');
- const arch=acks.length?`<details class="archiv" id="hwArchiv"${archivOpen?' open':''}><summary>Archiv · ${acks.length} quittiert</summary><table><thead><tr><th>Quittiert</th><th style="text-align:left">Hinweis</th><th></th></tr></thead><tbody>${rows}</tbody></table><div class="src">Quittierungen werden in diesem Browser gespeichert. <button class="lk" id="ackClear">Archiv leeren</button></div></details>`:'';
+ const arch=acks.length?`<details class="archiv" id="hwArchiv"${archivOpen?' open':''}><summary>Archiv · ${acks.length} quittiert</summary><table><thead><tr><th>Quittiert</th><th style="text-align:left">Hinweis</th><th></th></tr></thead><tbody>${rows}</tbody></table><div class="src">${ACK_SRV?'Quittierungen werden auf der NAS gespeichert und gelten für alle Geräte.':'Quittierungen werden in diesem Browser gespeichert.'} <button class="lk" id="ackClear">Archiv leeren</button></div></details>`:'';
  return `<section><div class="sec-h">Hinweise</div>${open.length?`<div class="grid" style="gap:10px">${cards}</div>`:'<div class="src" style="margin-top:0">Keine offenen Hinweise.</div>'}${arch}</section>`;
 }
 function bindHinweise(){
  const HW=(D&&D.hinweise)||[];
- document.querySelectorAll('[data-ack]').forEach(b=>b.onclick=()=>{const id=b.dataset.ack,h=HW.find(x=>hwId(x)===id);if(!h)return;const a=ackLoad().filter(x=>x.id!==id);a.push({id,level:h.level,text:h.text,at:Date.now()});ackSave(a);render();});
+ document.querySelectorAll('[data-ack]').forEach(b=>b.onclick=()=>{const id=b.dataset.ack,h=HW.find(x=>hwId(x)===id);if(!h)return;const a=ackLoad().filter(x=>x.id!==id);a.push({v:2,id,level:h.level,text:h.text,at:Date.now()});ackSave(a);render();});
  document.querySelectorAll('[data-unack]').forEach(b=>b.onclick=()=>{ackSave(ackLoad().filter(x=>x.id!==b.dataset.unack));render();});
  const c=document.getElementById('ackClear');if(c)c.onclick=()=>{ackSave(ackLoad().filter(a=>HW.some(h=>hwId(h)===a.id)));render();};
  const d=document.getElementById('hwArchiv');if(d)d.ontoggle=()=>{archivOpen=d.open;};
@@ -325,6 +356,7 @@ function hbars(rows,unit){const mx=Math.max(...rows.map(r=>r.v||0),1);return row
 
 function render(){
  if(!D)return;
+ applyLive(false);
  const L=D.live,C=D.counters,K=D.kpi||{};
  const BD=D.burns_detail||(D.last_burn?[D.last_burn]:[]);
  if(burnIdx==null||burnIdx>=BD.length)burnIdx=BD.length-1;
@@ -332,27 +364,9 @@ function render(){
  const spanTxt=(D.span.start||'').slice(0,7)+' – '+(D.span.end||'').slice(0,7);
  document.getElementById('period').innerHTML=`<span class="dot"${isStale(L)?' style="background:var(--pellet)"':''}></span>Stand ${L.ts||D.generated} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;
  const HW=D.hinweise||[];
- const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
- const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
- const strat=sens.map((n,i)=>{const t=tp[i];if(t==null)return'';const w=Math.max((t-mn)/(mx-mn)*100,4);
-   return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
- const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
  let html='';
  html+=hinweiseHTML(HW);
- html+=`
- <section><div class="sec-h">Anlage · live</div><div class="card" style="padding:10px">${schema(L)}</div></section>
- <section><div class="sec-h">Live-Zustand ${old?'<span class="badge" style="color:var(--pellet)">Daten veraltet · '+tsTxt(L)+'</span>':brennt?'<span class="badge" style="color:var(--kessel)">Kessel brennt</span>':'<span class="badge">Bereit</span>'}</div>
-  <div class="grid g3">
-   <div class="card"><div class="ct">Pufferschichtung · 5 Fühler</div><div class="cs">Ladung ${de(L.puffer_ladung)} %</div><div class="strat">${strat||'<div class=src>–</div>'}</div></div>
-   <div class="card"><div class="ct">Kessel &amp; Betrieb</div><div class="cs">live</div>
-     ${tiles([{v:de(L.kessel)+'°',l:'Kessel',c:'--kessel'},{v:de(L.abgas)+'°',l:'Abgas',c:'--abgas'},{v:de(L.ruecklauf)+'°',l:'Rücklauf',c:'--ruecklauf'},{v:(L.o2==null?'–':de(L.o2)+(typeof L.o2==='number'?'%':'')),l:'O₂'},{v:de(L.leistung)+' kW',l:'Leistung'},{v:de(L.geblaese),l:'Gebläse U/min'},{v:de(L.mischer_pos)+'%',l:'Mischer'},{v:L.kesselpumpe||'–',l:'Kesselpumpe'}])}</div>
-   <div class="card"><div class="ct">Solar &amp; Heizkreise</div><div class="cs">live</div>
-     ${tiles([{v:de(L.kollektor)+'°',l:'Kollektor',c:'--solar'},{v:de(L.solar_heute)+' kWh',l:'Solar heute'},{v:de(L.aussen)+'°',l:'Außen',c:'--ruecklauf'},{v:de(L.hk_vorlauf)+'°',l:'HK-Vorlauf'},{v:de(L.fb_vorlauf)+'°',l:'FB-Vorlauf'},{v:de(L.lager_vorrat)+' kg',l:'Pelletvorrat',c:'--pellet'}])}
-     <div class="src">Solar gesamt (Zähler): ${de(L.solar_total)} kWh</div></div>
-   <div class="card"><div class="ct">Warmwasser &amp; Heizkreise</div><div class="cs">live · neue Felder</div>
-     ${tiles([{v:de(L.ww_puffer)+'°',l:'WW im Puffer',c:'--kessel'},{v:de(L.ww_aus)+'°',l:'WW Ausgang',c:'--kessel'},{v:de(L.hk_mischer_ist)+'°',l:'HK-Mischer Ist',c:'--mischer'},{v:de(L.fb_mischer_ist)+'°',l:'FB-Mischer Ist',c:'--mischer'},{v:de(L.wz_energie)+' kWh',l:'Wärme Holz (Zähler)',c:'--kessel'}])}
-     <div class="src">Die Felder füllen sich, sobald der neue Logger in einer neuen Tagesdatei schreibt und der Publish-Lauf sie in die JSON übernimmt.</div></div>
-  </div></section>
+ html+=`<div id="liveBox">${liveHTML(L)}</div>
 
  <section><div class="sec-h">Kennzahlen <span class="badge">gesamter Zeitraum ${spanTxt}</span></div><div class="grid kpis">
    ${[['Holzwärme',de(K.wood_kwh),'kWh','--kessel'],['Abbrände',de(K.burns),'','--blau'],['Ø pro Abbrand',de(K.avg_burn),'kWh','--kessel'],['Pelletvorrat',de(L.lager_vorrat),'kg','--pellet'],['Zündungen',de(C.zuendungen),'','--blau'],['Übertemperatur',de(C.uebertemp),'','--rot'],['STB',de(C.stb),'','--rot'],['Volllaststunden',de(C.volllaststd),'','--kessel']].map(k=>`<div class="card kpi"><div class="accent" style="background:var(${k[3]})"></div><div class="v">${k[1]}<small>${k[2]}</small></div><div class="l">${k[0]}</div></div>`).join('')}
@@ -488,21 +502,85 @@ function render(){
  draw();
  document.getElementById('foot').innerHTML='Quelle: ETA SH über lokale REST-API, gesammelt auf der NAS, veröffentlicht via GitHub Pages. JSON erzeugt '+D.generated+'. „Brennerstunden"/Abbrand-Erkennung über Abgasgebläse &gt; 500 U/min. Puffer-Energie aus den Fühlertemperaturen (±15 %). Seite aktualisiert sich alle '+REFRESH/1000+' s'+(SRC=='lan'?' (Heimnetz, Daten direkt von der NAS)':'')+'.';
 }
+function liveHTML(L){
+ const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
+ const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
+ const strat=sens.map((n,i)=>{const t=tp[i];if(t==null)return'';const w=Math.max((t-mn)/(mx-mn)*100,4);
+   return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
+ const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
+
+ return ` <section><div class="sec-h">Anlage · live${LIVE.on&&LIVE.ok?` <span class="badge" style="color:var(--o2)" title="Werte direkt von der ETA, alle ${LIVE.every/1000} s">ETA direkt · alle ${LIVE.every/1000} s</span>`:''}</div><div class="card" style="padding:10px">${schema(L)}</div></section>
+ <section><div class="sec-h">Live-Zustand ${old?'<span class="badge" style="color:var(--pellet)">Daten veraltet · '+tsTxt(L)+'</span>':brennt?'<span class="badge" style="color:var(--kessel)">Kessel brennt</span>':'<span class="badge">Bereit</span>'}</div>
+  <div class="grid g3">
+   <div class="card"><div class="ct">Pufferschichtung · 5 Fühler</div><div class="cs">Ladung ${de(L.puffer_ladung)} %</div><div class="strat">${strat||'<div class=src>–</div>'}</div></div>
+   <div class="card"><div class="ct">Kessel &amp; Betrieb</div><div class="cs">live</div>
+     ${tiles([{v:de(L.kessel)+'°',l:'Kessel',c:'--kessel'},{v:de(L.abgas)+'°',l:'Abgas',c:'--abgas'},{v:de(L.ruecklauf)+'°',l:'Rücklauf',c:'--ruecklauf'},{v:(L.o2==null?'–':de(L.o2)+(typeof L.o2==='number'?'%':'')),l:'O₂'},{v:de(L.leistung)+' kW',l:'Leistung'},{v:de(L.geblaese),l:'Gebläse U/min'},{v:de(L.mischer_pos)+'%',l:'Mischer'},{v:L.kesselpumpe||'–',l:'Kesselpumpe'}])}</div>
+   <div class="card"><div class="ct">Solar &amp; Heizkreise</div><div class="cs">live</div>
+     ${tiles([{v:de(L.kollektor)+'°',l:'Kollektor',c:'--solar'},{v:de(L.solar_heute)+' kWh',l:'Solar heute'},{v:de(L.aussen)+'°',l:'Außen',c:'--ruecklauf'},{v:de(L.hk_vorlauf)+'°',l:'HK-Vorlauf'},{v:de(L.fb_vorlauf)+'°',l:'FB-Vorlauf'},{v:de(L.lager_vorrat)+' kg',l:'Pelletvorrat',c:'--pellet'}])}
+     <div class="src">Solar gesamt (Zähler): ${de(L.solar_total)} kWh</div></div>
+   <div class="card"><div class="ct">Warmwasser &amp; Heizkreise</div><div class="cs">live · neue Felder</div>
+     ${tiles([{v:de(L.ww_puffer)+'°',l:'WW im Puffer',c:'--kessel'},{v:de(L.ww_aus)+'°',l:'WW Ausgang',c:'--kessel'},{v:de(L.hk_mischer_ist)+'°',l:'HK-Mischer Ist',c:'--mischer'},{v:de(L.fb_mischer_ist)+'°',l:'FB-Mischer Ist',c:'--mischer'},{v:de(L.wz_energie)+' kWh',l:'Wärme Holz (Zähler)',c:'--kessel'}])}
+     <div class="src">Die Felder füllen sich, sobald der neue Logger in einer neuen Tagesdatei schreibt und der Publish-Lauf sie in die JSON übernimmt.</div></div>
+  </div></section>`;
+}
+
+// ---- Echtzeit: im Portal liest die Seite die wichtigsten Werte direkt aus der ETA (über den Portal-Proxy, nur lesen).
+// Brennt der Kessel (Holz oder Pellets), alle 5 s, sonst alle 30 s. Nichts davon wird gespeichert.
+const ETA_BASE='/eta/var';
+const ETA_LIVE={kessel:'/48/10391/0/0/12161',abgas:'/48/10391/0/0/12162',ruecklauf:'/48/10391/0/0/12220',o2:'/48/10391/0/0/12164',
+ geblaese:'/48/10391/0/0/12165',pel_geblaese:'/40/10401/0/0/12165',pel_einschub:'/40/10401/0/0/12007',kesselpumpe:'/48/10391/0/0/12414',
+ p1:'/120/10601/0/11327/0',p2:'/120/10601/0/11328/0',p3:'/120/10601/0/11329/0',p4:'/120/10601/0/11330/0',p5:'/120/10601/0/11331/0',
+ puffer_ladung:'/120/10601/0/0/12528'};
+const LIVE={on:LOCAL&&location.protocol==='http:',ok:false,every:30000,timer:null,fails:0,vals:null,at:0};
+function etaVal(xml){const v=new DOMParser().parseFromString(xml,'text/xml').querySelector('value');if(!v)return null;
+ const sf=+v.getAttribute('scaleFactor')||1,raw=v.textContent.trim(),unit=v.getAttribute('unit')||'',str=(v.getAttribute('strValue')||'').trim();
+ if(unit&&/^-?\d+$/.test(raw))return Math.round(+raw/sf*10)/10;return str||null;}
+async function liveTick(){
+ const ent=Object.entries(ETA_LIVE),res={};let n=0;
+ // höchstens 4 Anfragen gleichzeitig, damit die ETA nicht überlastet wird
+ for(let i=0;i<ent.length;i+=4){await Promise.all(ent.slice(i,i+4).map(async([k,p])=>{try{const r=await fetch(ETA_BASE+p,{cache:'no-store'});if(!r.ok)return;const v=etaVal(await r.text());if(v!=null){res[k]=v;n++;}}catch(_){}}));}
+ if(n<6){LIVE.fails++;if(LIVE.fails>=3)LIVE.ok=false;return;}
+ LIVE.fails=0;LIVE.ok=true;LIVE.vals=res;LIVE.at=Date.now();
+ const burn=(+res.geblaese||0)>500||(+res.pel_geblaese||0)>500||(+res.abgas||0)>90;
+ LIVE.every=burn?5000:30000;
+ if(D)applyLive(true);
+}
+function pad2(n){return String(n).padStart(2,'0');}
+function nowTs(){const d=new Date();return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())+' '+pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds());}
+function applyLive(draw){
+ if(!D||!LIVE.ok||!LIVE.vals||Date.now()-LIVE.at>120000)return;
+ const L=D.live||(D.live={}),v=LIVE.vals;
+ ['kessel','abgas','ruecklauf','o2','puffer_ladung','pel_einschub'].forEach(k=>{if(typeof v[k]==='number')L[k]=v[k];});
+ const g=Math.max(+v.geblaese||0,+v.pel_geblaese||0);if(v.geblaese!=null||v.pel_geblaese!=null){L.geblaese=g;L.pel_geblaese=+v.pel_geblaese||0;}
+ if(v.kesselpumpe!=null)L.kesselpumpe=v.kesselpumpe;
+ const P=(L.puffer||[]).slice();['p1','p2','p3','p4','p5'].forEach((k,i)=>{if(typeof v[k]==='number')P[i]=v[k];});L.puffer=P;
+ L.ts=nowTs();
+ if(!draw)return;
+ const box=document.getElementById('liveBox');if(!box)return;
+ box.innerHTML=liveHTML(L);
+ box.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
+ document.getElementById('period').innerHTML=`<span class="dot"></span>Stand ${L.ts} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;
+}
+function liveLoop(){clearTimeout(LIVE.timer);if(!LIVE.on)return;
+ liveTick().finally(()=>{if(LIVE.fails>=10&&!LIVE.ok){LIVE.on=false;return;}LIVE.timer=setTimeout(liveLoop,document.hidden?60000:LIVE.every);});}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&LIVE.on)liveLoop();});
 let started=false;
 function getJSON(u){return fetch(u+'?t='+Date.now(),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()});}
 function tsOf(j){return Date.parse(((j&&j.live&&j.live.ts)||'').replace(' ','T'))||0;}
 function srcBadge(){
+ if(SRC=='portal')return LIVE.ok?'<span class="badge" style="color:var(--o2)" title="Live-Werte direkt von der ETA, Verlauf aus der Heizungs-App">ETA live</span>':'';
  if(SRC=='lan')return '<span class="badge" title="Daten direkt von der NAS im Heimnetz">LAN · live</span>';
  if(SRC=='gh-fallback')return '<span class="badge" style="color:var(--pellet)" title="Lokale Daten nicht erreichbar oder älter als 10 min">NAS-Daten fehlen · GitHub-Stand</span>';
  return '';}
 async function load(){
  let j=null,src='';
- try{j=await getJSON(DATA_URL);src=LOCAL?'lan':'gh';}catch(e){}
- if(LOCAL&&(!j||Date.now()-tsOf(j)>LOCAL_MAX_AGE)){
+ try{j=await getJSON(DATA_URL);src=IN_PORTAL?'portal':LOCAL?'lan':'gh';}catch(e){}
+ if(LOCAL&&!IN_PORTAL&&(!j||Date.now()-tsOf(j)>LOCAL_MAX_AGE)){
   try{const g=await getJSON(GH_URL);if(!j||tsOf(g)>tsOf(j)){j=g;src='gh-fallback';}}catch(e){}}
  if(j){D=j;SRC=src;render();if(!started){started=true;addEventListener('resize',render);}}
  else if(!D){document.getElementById('period').textContent='';document.getElementById('app').innerHTML='<div class="err">Konnte <b>'+DATA_URL+'</b> nicht laden. Sobald die NAS die JSON geschrieben bzw. gepusht hat, erscheinen hier die Daten.</div>';}
 }
-load();setInterval(load,REFRESH);
+ackSync().then(()=>{if(D)render();});setInterval(()=>ackSync().then(()=>{if(D)render();}),120000);
+load();setInterval(load,REFRESH);liveLoop();
 document.getElementById('themeBtn').onclick=()=>{const t=document.documentElement.getAttribute('data-theme')=='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',t);event.target.textContent=t=='dark'?'☀︎ Hell':'☾ Dunkel';render();};
 </script></body></html>
