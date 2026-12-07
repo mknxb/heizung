@@ -62,6 +62,7 @@ td.hl{color:var(--kessel);font-weight:600}
 .archiv summary::-webkit-details-marker{display:none}.archiv summary:before{content:'▸ ';}.archiv[open] summary:before{content:'▾ ';}
 .archiv table{margin-top:8px}.archiv td{vertical-align:top}.archiv td.tx{text-align:left;color:var(--t2)}
 .archiv .lk{background:none;border:0;color:var(--blau);font-size:12px;cursor:pointer;padding:0}
+.histT thead th{position:sticky;top:0;background:var(--surface);z-index:1}
 .badge{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--surface2);color:var(--t2);margin-left:8px}
 </style></head>
 <body><div class="wrap">
@@ -392,12 +393,7 @@ function render(){
    <div class="card"><div class="ct">Verbrennung &amp; Mischer</div><div class="cs">O₂ und Rücklaufmischer-Position (%)</div><div id="lbO2"></div><div id="lbO2Leg"></div></div>
   </div></section>`;}
 
- if(D.burns_recent&&D.burns_recent.length){html+=`
- <section><div class="sec-h">Abbrand-Historie</div><div class="card" style="overflow-x:auto">
-   <table><thead><tr><th>Datum</th><th>Start</th><th>Art</th><th>Dauer h</th><th>Energie kWh</th><th>Ladung %</th><th>Abgas max °</th><th>O₂ Ø %</th><th>Kessel max °</th></tr></thead><tbody>
-   ${D.burns_recent.slice().reverse().map(b=>`<tr><td>${b.date?b.date.split('-').reverse().join('.').slice(0,6):'–'}</td><td>${b.start}</td><td>${b.art||'–'}</td><td>${de(b.dauer_h)}</td><td class="hl">${de(b.energie_kwh)}</td><td>${b.ladung_vor!=null?de(b.ladung_vor)+'→'+de(b.ladung_nach):'–'}</td><td>${de(b.abgas_max)}</td><td>${de(b.o2_mean)}</td><td${b.kessel_max>88?' style="color:var(--rot);font-weight:600"':''}>${de(b.kessel_max)}</td></tr>`).join('')}
-   </tbody></table>
-   <div class="src">Steigt „Abgas max" über die Abbrände bei ähnlicher Last, setzt der Wärmetauscher zu – Reinigung prüfen.</div></div></section>`;}
+ html+=`<div id="histBox">${histHTML()}</div>`;
 
  const SR=D.sources||{},HP=D.heatpump||{},INC=D.incidents||{},MN=D.maintenance||{};
  html+=`
@@ -460,7 +456,7 @@ function render(){
    <div class="ct" id="tsTitle"></div><div class="cs" id="tsSub"></div><div id="tsChart"></div>
  </div></section>`;
  document.getElementById('app').innerHTML=html;
- bindHinweise();
+ bindHinweise();bindHist();
  document.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
 
  if(cb){const leg1=multiLine(document.getElementById('lbTemp'),cb.series,[{key:'kessel',name:'Kessel',color:'--kessel'},{key:'ruecklauf',name:'Rücklauf',color:'--ruecklauf'},{key:'abgas',name:'Abgas',color:'--abgas'}],{fmt:v=>Math.round(v)+'°',unit:'°',xkey:'t'});document.getElementById('lbTempLeg').innerHTML=leg1||'';
@@ -501,6 +497,60 @@ function render(){
  document.querySelectorAll('#metSeg button').forEach(b=>b.onclick=()=>{metric=b.dataset.m;document.querySelectorAll('#metSeg button').forEach(x=>x.classList.toggle('on',x.dataset.m==metric));draw();});
  draw();
  document.getElementById('foot').innerHTML='Quelle: ETA SH über lokale REST-API, gesammelt auf der NAS, veröffentlicht via GitHub Pages. JSON erzeugt '+D.generated+'. „Brennerstunden"/Abbrand-Erkennung über Abgasgebläse &gt; 500 U/min. Puffer-Energie aus den Fühlertemperaturen (±15 %). Seite aktualisiert sich alle '+REFRESH/1000+' s'+(SRC=='lan'?' (Heimnetz, Daten direkt von der NAS)':'')+'.';
+}
+
+// ---- Abbrand-Historie: alle Abbrände (Archiv + aktuelle), filterbar nach Jahr, Monat und Art.
+const ARCH_URL=IN_PORTAL?'/data/abbraende.json':'./data/abbraende.json';
+let ARCH=null,hJahr=null,hMonat='alle',hArt='alle',histScroll=0;
+const MON=['Jan','Feb','Mär','Apr','Mai','Jun','Jul','Aug','Sep','Okt','Nov','Dez'];
+function allBurns(){
+ const m=new Map();
+ const add=b=>{if(b&&b.date&&b.start){const k=b.date+'|'+b.start;m.set(k,Object.assign({},m.get(k)||{},b));}};
+ ((ARCH&&ARCH.burns)||[]).forEach(add);(D.burns_recent||[]).forEach(add);(D.burns_detail||[]).forEach(add);
+ const arr=[...m.values()];
+ // Tage vor Beginn der Einzelauswertung: nur Brennerstunden aus der Tagesstatistik
+ const first=arr.reduce((x,b)=>!x||b.date<x?b.date:x,null),dates=new Set(arr.map(b=>b.date));
+ (D.daily||[]).forEach(r=>{if((r.aktiv_h||0)>0.3&&(!first||r.d<first)&&!dates.has(r.d))arr.push({date:r.d,start:'',art:'',dauer_h:r.aktiv_h,dayOnly:true});});
+ return arr.sort((x,y)=>(y.date+y.start).localeCompare(x.date+x.start));
+}
+function histHTML(){
+ const all=allBurns();if(!all.length)return '';
+ const years=[...new Set(all.map(b=>b.date.slice(0,4)))].sort().reverse();
+ if(hJahr==null)hJahr='alle';
+ const inY=all.filter(b=>hJahr==='alle'||b.date.startsWith(hJahr));
+ const months=[...new Set(inY.map(b=>b.date.slice(0,7)))].sort();
+ if(hMonat!=='alle'&&!months.includes(hMonat))hMonat='alle';
+ const inM=inY.filter(b=>hMonat==='alle'||b.date.startsWith(hMonat));
+ const rows=inM.filter(b=>b.dayOnly||hArt==='alle'||(b.art||'').toLowerCase()===hArt);
+ const det=rows.filter(b=>!b.dayOnly),cntM=k=>inY.filter(b=>b.date.startsWith(k)&&(b.dayOnly||hArt==='alle'||(b.art||'').toLowerCase()===hArt)).length;
+ const sum=(a,k)=>a.reduce((s,b)=>s+(typeof b[k]==='number'?b[k]:0),0);
+ const ab=det.filter(b=>typeof b.abgas_max==='number');
+ const seg=(attr,cur,list)=>`<div class="seg">${list.map(([k,l])=>`<button data-${attr}="${k}" class="${k===cur?'on':''}">${l}</button>`).join('')}</div>`;
+ const fmtD=d=>d.slice(8,10)+'.'+d.slice(5,7)+'.'+d.slice(2,4);
+ const body=rows.map(b=>b.dayOnly
+  ?`<tr style="color:var(--t3)"><td>${fmtD(b.date)}</td><td>–</td><td>–</td><td>${de(b.dauer_h)}</td><td colspan="5" style="text-align:left">nur Tagessumme (Einzelauswertung ab ${fmtD(all.filter(x=>!x.dayOnly).slice(-1)[0]?.date||'')})</td></tr>`
+  :`<tr><td>${fmtD(b.date)}</td><td>${b.start}</td><td>${b.art||'–'}</td><td>${de(b.dauer_h)}</td><td class="hl">${de(b.energie_kwh)}</td><td>${b.ladung_vor!=null?de(b.ladung_vor)+'→'+de(b.ladung_nach):'–'}</td><td>${de(b.abgas_max)}</td><td>${de(b.o2_mean)}</td><td${b.kessel_max>88?' style="color:var(--rot);font-weight:600"':''}>${de(b.kessel_max)}</td></tr>`).join('');
+ return `<section><div class="sec-h">Abbrand-Historie <span class="badge">${det.length} Abbrände${rows.length>det.length?' · '+(rows.length-det.length)+(rows.length-det.length===1?' Tag':' Tage')+' ohne Einzelwerte':''}</span></div><div class="card">
+  <div class="row2" style="gap:8px;flex-wrap:wrap">${seg('hj',hJahr,[['alle','Alle'],...years.map(y=>[y,y])])}${seg('ha',hArt,[['alle','Alle'],['holz','Holz'],['pellet','Pellet']])}</div>
+  <div style="margin:8px 0">${seg('hm',hMonat,[['alle','Alle Monate'],...months.map(k=>[k,MON[+k.slice(5)-1]+(hJahr==='alle'?' '+k.slice(2,4):'')+' · '+cntM(k)])])}</div>
+  <div style="margin:10px 0">${tiles([{v:de(det.length),l:'Abbrände'},{v:de(Math.round(sum(rows,'dauer_h')*10)/10)+' h',l:'Brennzeit'},{v:de(Math.round(sum(det,'energie_kwh')))+' kWh',l:'Energie in den Puffer',c:'--kessel'},{v:ab.length?de(Math.round(sum(ab,'abgas_max')/ab.length))+'°':'–',l:'Ø Abgas max',c:'--abgas'}])}</div>
+  <div class="histScroll" id="histScroll" style="max-height:460px;overflow:auto;border-radius:8px">
+  <table class="histT"><thead><tr><th>Datum</th><th>Start</th><th>Art</th><th>Dauer h</th><th>Energie kWh</th><th>Ladung %</th><th>Abgas max °</th><th>O₂ Ø %</th><th>Kessel max °</th></tr></thead><tbody>
+  ${body||'<tr><td colspan="9" class="src">Keine Abbrände in diesem Zeitraum.</td></tr>'}
+  </tbody></table></div>
+  <div class="src">Neueste oben, zum Blättern in der Tabelle scrollen. Steigt „Abgas max" über die Abbrände bei ähnlicher Last, setzt der Wärmetauscher zu – Reinigung prüfen.${ARCH&&!IN_PORTAL?' Vollständig nur im Portal (dort sammelt die NAS jeden Abbrand).':''}</div></div></section>`;
+}
+function drawHist(keepScroll){
+ const box=document.getElementById('histBox');if(!box)return;
+ const sc=document.getElementById('histScroll');if(sc)histScroll=sc.scrollTop;
+ box.innerHTML=histHTML();bindHist();
+ const n=document.getElementById('histScroll');if(n)n.scrollTop=keepScroll?histScroll:0;
+}
+function bindHist(){
+ document.querySelectorAll('[data-hj]').forEach(b=>b.onclick=()=>{hJahr=b.dataset.hj;hMonat='alle';drawHist(false);});
+ document.querySelectorAll('[data-hm]').forEach(b=>b.onclick=()=>{hMonat=b.dataset.hm;drawHist(false);});
+ document.querySelectorAll('[data-ha]').forEach(b=>b.onclick=()=>{hArt=b.dataset.ha;drawHist(false);});
+ const sc=document.getElementById('histScroll');if(sc){sc.scrollTop=histScroll;sc.onscroll=()=>{histScroll=sc.scrollTop;};}
 }
 function liveHTML(L){
  const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
@@ -577,6 +627,7 @@ async function load(){
  try{j=await getJSON(DATA_URL);src=IN_PORTAL?'portal':LOCAL?'lan':'gh';}catch(e){}
  if(LOCAL&&!IN_PORTAL&&(!j||Date.now()-tsOf(j)>LOCAL_MAX_AGE)){
   try{const g=await getJSON(GH_URL);if(!j||tsOf(g)>tsOf(j)){j=g;src='gh-fallback';}}catch(e){}}
+ try{ARCH=await getJSON(ARCH_URL);}catch(e){}
  if(j){D=j;SRC=src;render();if(!started){started=true;addEventListener('resize',render);}}
  else if(!D){document.getElementById('period').textContent='';document.getElementById('app').innerHTML='<div class="err">Konnte <b>'+DATA_URL+'</b> nicht laden. Sobald die NAS die JSON geschrieben bzw. gepusht hat, erscheinen hier die Daten.</div>';}
 }
