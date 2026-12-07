@@ -48,6 +48,11 @@ td.hl{color:var(--kessel);font-weight:600}
 .rays{transform-box:fill-box;transform-origin:center;animation:spin 22s linear infinite}
 @keyframes pump{to{transform:rotate(360deg)}}
 .pumpon{transform-box:fill-box;transform-origin:center;animation:pump 2.2s linear infinite}
+.szCard{position:relative}.szWrap{overflow:auto;-webkit-overflow-scrolling:touch;border-radius:8px;touch-action:pan-x pan-y}
+.szIn{width:100%}.szIn svg{width:100%;height:auto}
+.szBtns{display:none;position:absolute;right:16px;top:16px;gap:6px}.szBtns button{width:36px;height:36px;border-radius:50%;border:1px solid var(--border);background:rgba(20,20,20,.75);color:#fff;font-size:18px;line-height:1;cursor:pointer}
+.szHint{display:none;font-size:11.5px;color:var(--t3);text-align:center;margin-top:6px}
+@media(max-width:760px){.szBtns{display:flex}.szHint{display:block}.szWrap{max-height:72vh}}
 .schema .comp:hover{filter:brightness(1.15);cursor:default}
 .chart svg{touch-action:pan-y;cursor:crosshair}
 .xh{pointer-events:none;opacity:0;transition:opacity .08s}.xh.on{opacity:1}
@@ -357,6 +362,7 @@ function hbars(rows,unit){const mx=Math.max(...rows.map(r=>r.v||0),1);return row
 
 function render(){
  if(!D)return;
+ if(document.getElementById("szIn"))szSave();
  applyLive(false);
  const L=D.live,C=D.counters,K=D.kpi||{};
  const BD=D.burns_detail||(D.last_burn?[D.last_burn]:[]);
@@ -456,7 +462,7 @@ function render(){
    <div class="ct" id="tsTitle"></div><div class="cs" id="tsSub"></div><div id="tsChart"></div>
  </div></section>`;
  document.getElementById('app').innerHTML=html;
- bindHinweise();bindHist();
+ bindHinweise();bindHist();bindSchemaZoom();
  document.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
 
  if(cb){const leg1=multiLine(document.getElementById('lbTemp'),cb.series,[{key:'kessel',name:'Kessel',color:'--kessel'},{key:'ruecklauf',name:'Rücklauf',color:'--ruecklauf'},{key:'abgas',name:'Abgas',color:'--abgas'}],{fmt:v=>Math.round(v)+'°',unit:'°',xkey:'t'});document.getElementById('lbTempLeg').innerHTML=leg1||'';
@@ -552,6 +558,32 @@ function bindHist(){
  document.querySelectorAll('[data-ha]').forEach(b=>b.onclick=()=>{hArt=b.dataset.ha;drawHist(false);});
  const sc=document.getElementById('histScroll');if(sc){sc.scrollTop=histScroll;sc.onscroll=()=>{histScroll=sc.scrollTop;};}
 }
+
+// ---- Anlagenbild zoomen (Handy): Start 2,2-fach auf den Puffer, Wischen, Pinch, Doppeltipp, Knöpfe. Zustand bleibt bei Live-Updates.
+const SZ={z:null,cx:.55,cy:.5,touch:false};
+function szDefault(){return innerWidth<=760?2.2:1;}
+function szApply(){const w=document.getElementById('szWrap'),i=document.getElementById('szIn');if(!w||!i)return;
+ if(SZ.z==null)SZ.z=szDefault();i.style.width=(SZ.z*100)+'%';
+ w.scrollLeft=SZ.cx*i.offsetWidth-w.clientWidth/2;w.scrollTop=SZ.cy*i.offsetHeight-w.clientHeight/2;}
+function szSet(z,fx,fy){const w=document.getElementById('szWrap'),i=document.getElementById('szIn');if(!w||!i)return;
+ z=Math.max(1,Math.min(5,z));const r=w.getBoundingClientRect();
+ fx=fx==null?r.width/2:fx-r.left;fy=fy==null?r.height/2:fy-r.top;
+ const px=(w.scrollLeft+fx)/i.offsetWidth,py=(w.scrollTop+fy)/i.offsetHeight;
+ SZ.z=z;i.style.width=(z*100)+'%';w.scrollLeft=px*i.offsetWidth-fx;w.scrollTop=py*i.offsetHeight-fy;szSave();}
+function szSave(){const w=document.getElementById('szWrap'),i=document.getElementById('szIn');if(!w||!i||!i.offsetWidth)return;
+ SZ.cx=(w.scrollLeft+w.clientWidth/2)/i.offsetWidth;SZ.cy=(w.scrollTop+w.clientHeight/2)/i.offsetHeight;}
+function bindSchemaZoom(){const w=document.getElementById('szWrap');if(!w)return;szApply();
+ w.addEventListener('scroll',szSave,{passive:true});
+ document.querySelectorAll('[data-sz]').forEach(b=>b.onclick=()=>{const d=+b.dataset.sz;if(!d){SZ.cx=.5;SZ.cy=.5;szSet(1);szApply();}else szSet(SZ.z*(d>0?1.5:1/1.5));});
+ let p0=null,lastTap=0;
+ const dist=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+ w.addEventListener('touchstart',e=>{SZ.touch=true;if(e.touches.length===2){p0={d:dist(e.touches),z:SZ.z};}
+   else if(e.touches.length===1){const n=Date.now();if(n-lastTap<300){e.preventDefault();const t=e.touches[0];szSet(SZ.z>=3?1:SZ.z*1.8,t.clientX,t.clientY);lastTap=0;}else lastTap=n;}},{passive:false});
+ w.addEventListener('touchmove',e=>{if(p0&&e.touches.length===2){e.preventDefault();const t=e.touches;szSet(p0.z*dist(t)/p0.d,(t[0].clientX+t[1].clientX)/2,(t[0].clientY+t[1].clientY)/2);}},{passive:false});
+ w.addEventListener('touchend',e=>{if(e.touches.length<2)p0=null;if(!e.touches.length)setTimeout(()=>{SZ.touch=false;},400);});
+ // Trackpad/Strg+Mausrad am Rechner
+ w.addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();szSet(SZ.z*Math.exp(-e.deltaY/200),e.clientX,e.clientY);}},{passive:false});
+}
 function liveHTML(L){
  const sens=['Fühler 1 (oben)','Fühler 2','Fühler 3','Fühler 4','Fühler 5 (unten)'];
  const tp=L.puffer||[],vv=tp.filter(x=>x!=null),mx=Math.max(...vv,70),mn=20;
@@ -559,7 +591,7 @@ function liveHTML(L){
    return `<div class="layer"><span class="ln">${n}</span><div class="lbar" style="width:${w}%;background:linear-gradient(90deg,var(--ruecklauf),var(--kessel));opacity:${0.35+0.65*(t-mn)/(mx-mn)}"></div><span class="lt">${de(t)}°</span></div>`;}).join('');
  const old=isStale(L),brennt=!old&&(L.geblaese||0)>500;
 
- return ` <section><div class="sec-h">Anlage · live${LIVE.on&&LIVE.ok?` <span class="badge" style="color:var(--o2)" title="Werte direkt von der ETA, alle ${LIVE.every/1000} s">ETA direkt · alle ${LIVE.every/1000} s</span>`:''}</div><div class="card" style="padding:10px">${schema(L)}</div></section>
+ return ` <section><div class="sec-h">Anlage · live${LIVE.on&&LIVE.ok?` <span class="badge" style="color:var(--o2)" title="Werte direkt von der ETA, alle ${LIVE.every/1000} s">ETA direkt · alle ${LIVE.every/1000} s</span>`:''}</div><div class="card szCard" style="padding:10px"><div class="szWrap" id="szWrap"><div class="szIn" id="szIn">${schema(L)}</div></div><div class="szBtns"><button data-sz="-1" aria-label="kleiner">−</button><button data-sz="1" aria-label="größer">+</button><button data-sz="0" aria-label="ganze Anlage">⤢</button></div><div class="szHint">Wischen zum Verschieben · zwei Finger oder Doppeltipp zum Zoomen</div></div></section>
  <section><div class="sec-h">Live-Zustand ${old?'<span class="badge" style="color:var(--pellet)">Daten veraltet · '+tsTxt(L)+'</span>':brennt?'<span class="badge" style="color:var(--kessel)">Kessel brennt</span>':'<span class="badge">Bereit</span>'}</div>
   <div class="grid g3">
    <div class="card"><div class="ct">Pufferschichtung · 5 Fühler</div><div class="cs">Ladung ${de(L.puffer_ladung)} %</div><div class="strat">${strat||'<div class=src>–</div>'}</div></div>
@@ -607,7 +639,8 @@ function applyLive(draw){
  L.ts=nowTs();
  if(!draw)return;
  const box=document.getElementById('liveBox');if(!box)return;
- box.innerHTML=liveHTML(L);
+ if(SZ.touch)return;
+ szSave();box.innerHTML=liveHTML(L);bindSchemaZoom();
  box.querySelectorAll('[data-tt]').forEach(c=>{c.addEventListener('mousemove',e=>showTT(e,c.getAttribute('data-tt')));c.addEventListener('mouseleave',hideTT);});
  document.getElementById('period').innerHTML=`<span class="dot"></span>Stand ${L.ts} · Daten ${D.span.start} – ${D.span.end}${srcBadge()}`;
 }
